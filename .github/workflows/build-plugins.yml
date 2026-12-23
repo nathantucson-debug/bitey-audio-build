@@ -121,8 +121,8 @@ jobs:
                 tail -n +2 "$p/pkg_scripts/preinstall"
               fi
             done
-            exit 0
           } > pkgscripts/preinstall
+          echo "exit 0" >> pkgscripts/preinstall
           if [ -f pa200/pkg_scripts/postinstall ]; then
             cp pa200/pkg_scripts/postinstall pkgscripts/postinstall
           fi
@@ -150,6 +150,7 @@ jobs:
             --install-location / \
             --scripts pkgscripts \
             Bitey-Audio-Plugins-macOS.pkg
+          ls -lh Bitey-Audio-Plugins-macOS.pkg
 
       - name: Verify combined PKG contents
         run: |
