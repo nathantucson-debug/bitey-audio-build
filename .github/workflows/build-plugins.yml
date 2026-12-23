@@ -17,7 +17,7 @@ defaults:
 jobs:
   macos:
     name: macOS universal - four plugins, one package
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - name: Check out private plugin sources
         uses: actions/checkout@v4
