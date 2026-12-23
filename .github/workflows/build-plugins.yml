@@ -1,0 +1,173 @@
+# Bitey Audio - combined four-plugin macOS build, run from the PUBLIC
+# site repo because the new account's private-repo macOS jobs are being
+# cancelled in queue by GitHub. The plugin sources stay private: this
+# workflow checks out biteyaudio/plugins-build with a stored token
+# (secret BUILD_REPO_TOKEN) and builds from that checkout. The site repo
+# itself contains only this workflow and the web page.
+
+name: Build Bitey Audio plugins (macOS, universal)
+
+on:
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: src
+
+jobs:
+  macos:
+    name: macOS universal - four plugins, one package
+    runs-on: macos-latest
+    steps:
+      - name: Check out private plugin sources
+        uses: actions/checkout@v4
+        with:
+          repository: biteyaudio/plugins-build
+          token: ${{ secrets.BUILD_REPO_TOKEN }}
+          path: src
+
+      - name: Fetch JUCE 8.0.6 (for DN1000, Sound Arc, EKO)
+        run: |
+          git clone --depth 1 --branch 8.0.6 https://github.com/juce-framework/JUCE.git "$RUNNER_TEMP/JUCE-8.0.6"
+          echo "JUCE_DIR=$RUNNER_TEMP/JUCE-8.0.6" >> "$GITHUB_ENV"
+
+      # ---------------------------------------------------------- PA-200
+      - name: Build PA-200 (universal)
+        run: |
+          cmake -B pa200/build -S pa200/juce -G Xcode \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          cmake --build pa200/build --config Release --parallel
+
+      # ---------------------------------------------------------- DN1000
+      - name: Build DN1000 (universal)
+        run: |
+          cmake -B dn1000/build -S dn1000/juce -G Xcode \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          cmake --build dn1000/build --config Release --parallel
+
+      # -------------------------------------------------------- Sound Arc
+      - name: Build Sound Arc (universal)
+        run: |
+          cmake -B soundarc/build -S soundarc/juce -G Xcode \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          cmake --build soundarc/build --config Release --parallel
+
+      # ------------------------------------------------------------- EKO
+      - name: Build EKO ComputeRhythm (universal)
+        run: |
+          cmake -B eko/build -S eko/juce -G Xcode \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          cmake --build eko/build --config Release --parallel
+
+      # ------------------------------------------- universal verification
+      - name: Verify universal binaries
+        run: |
+          set -e
+          check() {
+            local bin="$1"
+            local archs
+            archs=$(lipo -archs "$bin")
+            echo "$bin -> $archs"
+            [[ "$archs" == *arm64* && "$archs" == *x86_64* ]] || {
+              echo "ERROR: not universal: $bin ($archs)"; exit 1; }
+          }
+          check "pa200/build/Bitey_artefacts/Release/AU/PA-200.component/Contents/MacOS/PA-200"
+          check "dn1000/build/DN1000_artefacts/Release/AU/DN1000.component/Contents/MacOS/DN1000"
+          check "soundarc/build/SoundArc_artefacts/Release/AU/Sound Arc.component/Contents/MacOS/Sound Arc"
+          check "eko/build/EkoComputeRhythm_artefacts/Release/AU/EKO ComputeRhythm.component/Contents/MacOS/EKO ComputeRhythm"
+
+      # ---------------------------------------------- combined installer
+      - name: Assemble combined installer PKG
+        run: |
+          PKGROOT=pkgroot
+          mkdir -p "$PKGROOT/Library/Audio/Plug-Ins/Components"
+          mkdir -p "$PKGROOT/Library/Audio/Plug-Ins/VST3"
+          mkdir -p "$PKGROOT/Applications"
+
+          # PA-200 (bundle names as staged — see header note)
+          cp -R "pa200/build/Bitey_artefacts/Release/AU/PA-200.component"           "$PKGROOT/Library/Audio/Plug-Ins/Components/"
+          cp -R "pa200/build/Bitey_artefacts/Release/VST3/PA-200.vst3"              "$PKGROOT/Library/Audio/Plug-Ins/VST3/"
+          cp -R "pa200/build/Bitey_artefacts/Release/Standalone/PA-200.app"         "$PKGROOT/Applications/"
+
+          # DN1000
+          cp -R "dn1000/build/DN1000_artefacts/Release/AU/DN1000.component"         "$PKGROOT/Library/Audio/Plug-Ins/Components/"
+          cp -R "dn1000/build/DN1000_artefacts/Release/VST3/DN1000.vst3"            "$PKGROOT/Library/Audio/Plug-Ins/VST3/"
+          cp -R "dn1000/build/DN1000_artefacts/Release/Standalone/DN1000.app"       "$PKGROOT/Applications/"
+
+          # Sound Arc
+          cp -R "soundarc/build/SoundArc_artefacts/Release/AU/Sound Arc.component"  "$PKGROOT/Library/Audio/Plug-Ins/Components/"
+          cp -R "soundarc/build/SoundArc_artefacts/Release/VST3/Sound Arc.vst3"     "$PKGROOT/Library/Audio/Plug-Ins/VST3/"
+          cp -R "soundarc/build/SoundArc_artefacts/Release/Standalone/Sound Arc.app" "$PKGROOT/Applications/"
+
+          # EKO ComputeRhythm
+          cp -R "eko/build/EkoComputeRhythm_artefacts/Release/AU/EKO ComputeRhythm.component"   "$PKGROOT/Library/Audio/Plug-Ins/Components/"
+          cp -R "eko/build/EkoComputeRhythm_artefacts/Release/VST3/EKO ComputeRhythm.vst3"      "$PKGROOT/Library/Audio/Plug-Ins/VST3/"
+          cp -R "eko/build/EkoComputeRhythm_artefacts/Release/Standalone/EKO ComputeRhythm.app" "$PKGROOT/Applications/"
+
+          # Combined installer scripts: concatenate each plugin's
+          # preinstall (each removes that plugin's previous copy before
+          # install); the postinstall is PA-200's, which refreshes the
+          # Audio Unit cache for the whole system.
+          mkdir -p pkgscripts
+          {
+            echo "#!/bin/bash"
+            for p in pa200 dn1000 soundarc eko; do
+              if [ -f "$p/pkg_scripts/preinstall" ]; then
+                echo "# --- $p preinstall ---"
+                tail -n +2 "$p/pkg_scripts/preinstall"
+              fi
+            done
+            exit 0
+          } > pkgscripts/preinstall
+          if [ -f pa200/pkg_scripts/postinstall ]; then
+            cp pa200/pkg_scripts/postinstall pkgscripts/postinstall
+          fi
+          chmod +x pkgscripts/preinstall pkgscripts/postinstall 2>/dev/null || chmod +x pkgscripts/preinstall
+
+          pkgbuild --analyze --root "$PKGROOT" components.plist
+          # Suppress bundle relocation (same fix as PA-200's own CI
+          # recipe): pkgbuild's default analysis marks bundles
+          # relocatable, and the Installer can then "upgrade" a stray
+          # copy of a bundle anywhere on disk instead of writing the
+          # packaged copy to /Library — installs can silently leave no
+          # component in /Library at all.
+          i=0
+          while /usr/libexec/PlistBuddy -c "Print :$i" components.plist >/dev/null 2>&1; do
+            /usr/libexec/PlistBuddy -c "Set :$i:BundleIsRelocatable false" components.plist 2>/dev/null || \
+              /usr/libexec/PlistBuddy -c "Add :$i:BundleIsRelocatable bool false" components.plist
+            i=$((i + 1))
+          done
+          echo "BundleIsRelocatable forced false on $i bundle(s)"
+
+          pkgbuild --root "$PKGROOT" \
+            --component-plist components.plist \
+            --identifier com.biteyaudio.plugins \
+            --version 1.0.0 \
+            --install-location / \
+            --scripts pkgscripts \
+            Bitey-Audio-Plugins-macOS.pkg
+
+      - name: Verify combined PKG contents
+        run: |
+          rm -rf /tmp/pkgx && mkdir -p /tmp/pkgx
+          pkgutil --expand-full Bitey-Audio-Plugins-macOS.pkg /tmp/pkgx/expanded
+          echo "--- payload bundles ---"
+          find /tmp/pkgx/expanded -type d \( -name "*.component" -o -name "*.vst3" -o -name "*.app" \) | sort
+          echo "--- scripts ---"
+          find /tmp/pkgx/expanded \( -name preinstall -o -name postinstall \) -print
+          test -n "$(find /tmp/pkgx/expanded -name preinstall | head -1)"
+          for b in "PA-200.component" "DN1000.component" "Sound Arc.component" "EKO ComputeRhythm.component" \
+                   "PA-200.vst3" "DN1000.vst3" "Sound Arc.vst3" "EKO ComputeRhythm.vst3"; do
+            find /tmp/pkgx/expanded -type d -name "$b" | grep -q . || { echo "MISSING from pkg: $b"; exit 1; }
+          done
+          echo "PKG CONTENTS VERIFIED"
+
+      - name: Upload combined installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Bitey-Audio-Plugins-macOS.pkg
+          path: src/Bitey-Audio-Plugins-macOS.pkg
